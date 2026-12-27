@@ -187,6 +187,7 @@ def icon_files():
     d.polygon([(52, 104), (204, 104), (196, 196), (60, 196)], fill=(255, 176, 32, 255))
     d.line([(64, 128), (192, 128)], fill=(255, 224, 150, 255), width=8)
     save_icon(img, "files")
+    save_icon(img.copy(), "folder")  # carpeta generica estilo Yaru
 
 def icon_terminal():
     img = canvas(); d = shadow_bg(img, "roundrect", (38, 34, 40))
@@ -246,6 +247,87 @@ def icon_trash():
         d.line([(x, 112), (x, 192)], fill=(150, 150, 150, 255), width=8)
     save_icon(img, "trash")
 
+def icon_pc():
+    img = canvas(); d = shadow_bg(img, "roundrect", (58, 62, 72))
+    d.rounded_rectangle([52, 62, 204, 168], 10, fill=(24, 24, 30, 255))
+    d.rounded_rectangle([62, 72, 194, 158], 6, fill=(233, 84, 32, 255))
+    d.polygon([(112, 184), (144, 184), (152, 202), (104, 202)], fill=(200, 200, 205, 255))
+    d.rectangle([88, 202, 168, 210], fill=(200, 200, 205, 255))
+    save_icon(img, "pc")
+
+def icon_network():
+    img = canvas(); d = shadow_bg(img, "circle", (44, 110, 210))
+    d.ellipse([70, 66, 186, 182], outline=(255, 255, 255, 255), width=9)
+    d.line([(70, 124), (186, 124)], fill=(255, 255, 255, 255), width=8)
+    d.arc([100, 66, 156, 182], 90, 270, fill=(255, 255, 255, 255), width=8)
+    d.arc([100, 66, 156, 182], -90, 90, fill=(255, 255, 255, 255), width=8)
+    save_icon(img, "network")
+
+def icon_userhome():
+    img = canvas(); d = shadow_bg(img, "roundrect", (245, 160, 28))
+    d.polygon([(52, 92), (52, 196), (204, 196), (204, 116), (118, 116), (96, 92)], fill=(255, 205, 90, 255))
+    d.polygon([(52, 104), (204, 104), (196, 196), (60, 196)], fill=(255, 176, 32, 255))
+    d.ellipse([108, 96, 148, 136], fill=(255, 255, 255, 255))
+    d.pieslice([92, 128, 164, 196], 180, 360, fill=(255, 255, 255, 255))
+    save_icon(img, "userhome")
+
+def icon_pictures():
+    img = canvas(); d = shadow_bg(img, "roundrect", (122, 80, 190))
+    d.rounded_rectangle([56, 76, 200, 184], 10, fill=(255, 255, 255, 255))
+    d.ellipse([82, 94, 108, 120], fill=(255, 190, 60, 255))
+    d.polygon([(64, 176), (112, 122), (144, 156), (166, 132), (192, 176)], fill=(70, 150, 90, 255))
+    save_icon(img, "pictures")
+
+def icon_music():
+    img = canvas(); d = shadow_bg(img, "roundrect", (214, 74, 40))
+    d.polygon([(96, 76), (176, 62), (176, 150), (96, 164)], fill=(255, 255, 255, 255))
+    for x, y in [(82, 158), (162, 144)]:
+        d.ellipse([x - 18, y - 13, x + 18, y + 13], fill=(255, 255, 255, 255))
+    d.line([(96, 76), (96, 158)], fill=(255, 255, 255, 255), width=10)
+    d.line([(176, 62), (176, 144)], fill=(255, 255, 255, 255), width=10)
+    save_icon(img, "music")
+
+def icon_videos():
+    img = canvas(); d = shadow_bg(img, "roundrect", (42, 42, 52))
+    d.polygon([(96, 84), (96, 172), (176, 128)], fill=(255, 255, 255, 255))
+    save_icon(img, "videos")
+
+def icon_downloads():
+    img = canvas(); d = shadow_bg(img, "roundrect", (40, 160, 90))
+    d.polygon([(116, 64), (140, 64), (140, 124), (164, 124), (128, 164), (92, 124), (116, 124)], fill=(255, 255, 255, 255))
+    d.rectangle([72, 176, 184, 190], fill=(255, 255, 255, 255))
+    save_icon(img, "downloads")
+
+def icon_archive():
+    img = canvas(); d = shadow_bg(img, "roundrect", (96, 84, 120))
+    d.rounded_rectangle([66, 84, 190, 200], 10, fill=(235, 225, 200, 255))
+    d.rectangle([118, 84, 138, 200], fill=(150, 130, 90, 255))
+    d.rectangle([114, 104, 142, 132], fill=(255, 255, 255, 255), outline=(110, 95, 60, 255), width=4)
+    for y in (150, 166, 182):
+        d.line([(122, y), (134, y)], fill=(110, 95, 60, 255), width=5)
+    save_icon(img, "archive")
+
+def _doc_icon(name, band, letter):
+    img = canvas(); d = shadow_bg(img, "roundrect", (250, 250, 250))
+    d.rounded_rectangle([74, 48, 182, 208], 10, fill=(255, 255, 255, 255), outline=(200, 200, 200, 255), width=3)
+    d.rectangle([74, 48, 182, 92], fill=band + (255,))
+    d.text((106, 54), letter, font=font(34, True), fill=(255, 255, 255, 255))
+    for y in (116, 140, 164, 188):
+        d.line([(92, y), (164, y)], fill=(170, 175, 185, 255), width=7)
+    save_icon(img, name)
+
+def icon_pdf():
+    _doc_icon("pdf", (200, 40, 40), "PDF")
+
+def icon_docx():
+    _doc_icon("docx", (44, 100, 200), "W")
+
+def icon_xlsx():
+    _doc_icon("xlsx", (40, 160, 80), "X")
+
+def icon_pptx():
+    _doc_icon("pptx", (220, 100, 30), "P")
+
 def icon_apps():
     img = canvas(); d = shadow_bg(img, "roundrect", (70, 36, 58))
     for r in range(3):
@@ -257,6 +339,8 @@ def icon_apps():
 if __name__ == "__main__":
     make_wallpapers()
     for fn in (icon_ubuntu, icon_browser, icon_files, icon_terminal, icon_software,
-               icon_editor, icon_mail, icon_calc, icon_settings, icon_apps, icon_trash):
+               icon_editor, icon_mail, icon_calc, icon_settings, icon_apps, icon_trash,
+               icon_pc, icon_network, icon_userhome, icon_pictures, icon_music,
+               icon_videos, icon_downloads, icon_archive, icon_pdf, icon_docx, icon_xlsx, icon_pptx):
         fn()
     print("assets OK ->", OUT)

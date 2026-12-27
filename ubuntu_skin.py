@@ -20,7 +20,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 APP = "Ubuntu26Skin"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 VERSION = "26.04"
 # (id, etiqueta visible) — archivos en assets/wallpapers/<id>.jpg, previews en assets/previews/<id>.png
 WALLPAPERS = [
@@ -99,6 +99,20 @@ def reg_delete(path, name):
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
             winreg.DeleteValue(k, name)
+    except Exception:
+        pass
+
+def apply_dark_chrome(win):
+    """Titulo oscuro (modo inmersivo DWM) para nuestras propias ventanas:
+    asi se adaptan al tema oscuro igual que Explorer/Ajustes. Solo Win10 1903+/Win11."""
+    try:
+        hwnd = win if isinstance(win, int) else ctypes.windll.user32.GetAncestor(win.winfo_id(), 2)
+        if not hwnd:
+            return
+        val = ctypes.c_int(1)
+        for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE
+            if ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+                break
     except Exception:
         pass
 
@@ -347,6 +361,148 @@ def create_desktop_icons(log):
                    f"{install_dir() / 'icons' / (icon + '.ico')},0", desc, str(Path.home())))
     ps_shortcuts(sc, log, "Iconos en el escritorio")
 
+# ------------------------------------------------- iconos del sistema (estilo Ubuntu)
+# Overrides por usuario (HKCU): se respaldan antes y se revierten al restaurar.
+_SHELL_CLSID_ICONS = {
+    "{645FF040-5081-101B-9F08-00AA002F954E}": "trash",     # Papelera
+    "{20D04FE0-3AEA-1069-A2D8-08002B3039D3}": "pc",        # Este equipo
+    "{26EE0668-A00A-44D7-B640-EBB11322DCB2}": "settings",  # Panel de control
+    "{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}": "network",   # Red
+    "{59031A47-3F72-44A7-91C5-55D9A3ECFAF9}": "userhome",  # Carpeta de usuario
+    "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}": "pc",        # Escritorio
+}
+_CLASS_ICONS = {"Folder": "folder", "Directory": "folder", "exefile": "ubuntu"}
+_EXT_ICONS = {}
+for _e in ("txt", "md", "log", "rtf"):
+    _EXT_ICONS[_e] = "editor"
+for _e in ("doc", "docx"):
+    _EXT_ICONS[_e] = "docx"
+for _e in ("xls", "xlsx", "csv"):
+    _EXT_ICONS[_e] = "xlsx"
+for _e in ("ppt", "pptx"):
+    _EXT_ICONS[_e] = "pptx"
+_EXT_ICONS["pdf"] = "pdf"
+for _e in ("jpg", "jpeg", "png", "gif", "webp", "bmp", "svg"):
+    _EXT_ICONS[_e] = "pictures"
+for _e in ("mp3", "wav", "flac", "ogg", "m4a"):
+    _EXT_ICONS[_e] = "music"
+for _e in ("mp4", "mkv", "avi", "mov", "webm", "wmv"):
+    _EXT_ICONS[_e] = "videos"
+for _e in ("zip", "rar", "7z", "tar", "gz"):
+    _EXT_ICONS[_e] = "archive"
+for _e in ("html", "htm", "url"):
+    _EXT_ICONS[_e] = "browser"
+
+def _key_exists(path):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path):
+            return True
+    except Exception:
+        return False
+
+def icon_override_targets():
+    """(clave DefaultIcon, nombre de icono) — el icono va en el valor predeterminado (\"\"name)."""
+    base = r"Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID"
+    for clsid, icon in _SHELL_CLSID_ICONS.items():
+        yield (f"{base}\\{clsid}\\DefaultIcon", icon)
+    for cls, icon in _CLASS_ICONS.items():
+        yield (f"Software\\Classes\\{cls}\\DefaultIcon", icon)
+    for ext, icon in _EXT_ICONS.items():
+        yield (f"Software\\Classes\\.{ext}\\DefaultIcon", icon)
+
+def icons_backup_path():
+    return install_dir() / "icons_backup.json"
+
+def backup_icon_registry():
+    f = icons_backup_path()
+    if f.exists():
+        return
+    data = {}
+    for path, _icon in icon_override_targets():
+        data[path] = {"existed": _key_exists(path), "value": reg_get(path, "")}
+    f.write_text(json.dumps(data), encoding="utf-8")
+
+def restore_icon_registry(log):
+    f = icons_backup_path()
+    if not f.exists():
+        return
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return
+    for path, info in data.items():
+        if not info.get("existed"):
+            try:
+                ctypes.windll.advapi32.RegDeleteTreeW(ctypes.c_void_p(0x80000001), path)
+            except Exception:
+                pass
+        elif info.get("value"):
+            reg_set(path, "", info["value"][1], info["value"][0])
+        else:
+            reg_delete(path, "")
+    f.unlink()
+    log("Iconos del sistema restaurados")
+
+def refresh_shell_icons():
+    try:
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)  # SHCNE_ASSOCCHANGED
+    except Exception:
+        pass
+    try:
+        windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+        exe = windir / "System32" / "ie4uinit.exe"
+        if exe.exists():
+            subprocess.run([str(exe), "-show"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=20)
+    except Exception:
+        pass
+
+def start_menu_ubuntu_dir():
+    return Path(os.environ["APPDATA"]) / r"Microsoft\Windows\Start Menu\Programs\Ubuntu 26"
+
+def taskbar_pin_dir():
+    return Path(os.environ["APPDATA"]) / r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
+
+def apply_system_icons(log):
+    copy_icons(log)
+    backup_icon_registry()
+    ico_dir = install_dir() / "icons"
+    count = 0
+    for path, icon in icon_override_targets():
+        ico = ico_dir / f"{icon}.ico"
+        if ico.exists():
+            reg_set(path, "", f"{ico},0", "sz")
+            count += 1
+    # Menu Inicio: carpeta «Ubuntu 26» con todas las apps (visible en Win10/11 al buscar)
+    sm = start_menu_ubuntu_dir(); sm.mkdir(parents=True, exist_ok=True)
+    sc = [(str(sm / f"{label}.lnk"), target, args, f"{ico_dir / (icon + '.ico')},0", desc, str(Path.home()))
+          for _id, label, icon, target, args, desc in app_list()]
+    ps_shortcuts(sc, log, "Accesos en menu Inicio (Ubuntu 26)")
+    # Barra de tareas (carpeta de anclados de Win10; en Win11 la ignora el sistema, sin danio)
+    tb = taskbar_pin_dir()
+    if tb.exists():
+        keep = ("browser", "files", "terminal", "software", "editor", "settings")
+        sc2 = [(str(tb / f"{label}.lnk"), target, args, f"{ico_dir / (icon + '.ico')},0", desc, str(Path.home()))
+               for _id, label, icon, target, args, desc in app_list() if _id in keep]
+        ps_shortcuts(sc2, log, "Iconos anclados en la barra de tareas")
+    refresh_shell_icons()
+    log(f"Iconos del sistema estilo Ubuntu: {count} asociaciones (Papelera, Este equipo, carpetas y tipos de archivo)")
+
+def restore_system_icons(log):
+    restore_icon_registry(log)
+    sm = start_menu_ubuntu_dir()
+    if sm.exists():
+        shutil.rmtree(sm, ignore_errors=True)
+    tb = taskbar_pin_dir()
+    if tb.exists():
+        for _id, label, *_ in app_list():
+            l = tb / f"{label}.lnk"
+            if l.exists():
+                l.unlink()
+    refresh_shell_icons()
+    log("Accesos de Inicio/barra de tareas de Ubuntu eliminados")
+
 def set_startup(enabled, log):
     startup = Path(os.environ["APPDATA"]) / r"Microsoft\Windows\Start Menu\Programs\Startup"
     lnk = startup / "UbuntuDock.lnk"
@@ -399,6 +555,10 @@ def restore_windows(log):
         log("Accesos directos y arranque automático eliminados")
     except Exception as e:
         log(f"AVISO al limpiar accesos: {e}")
+    try:
+        restore_system_icons(log)
+    except Exception as e:
+        log(f"AVISO al restaurar iconos del sistema: {e}")
     restored = restore_settings(log)
     if not restored:
         # Sin respaldo (restauracion manual): valores predeterminados razonables
@@ -439,6 +599,8 @@ def apply_all(opts, log):
         step("tema oscuro", lambda: apply_dark_accent(log))
     if opts.get("icons"):
         step("iconos", lambda: create_desktop_icons(log))
+    if opts.get("sysicons"):
+        step("iconos del sistema", lambda: apply_system_icons(log))
     save_config(opts)
     if opts.get("startup"):
         step("inicio automatico", lambda: set_startup(True, log))
@@ -474,6 +636,10 @@ class Dock:
         if self.topbar_enabled:
             self._build_topbar()
         self._place()
+        self.root.update_idletasks()
+        apply_dark_chrome(self.root)
+        if self.topbar_enabled and hasattr(self, "topbar"):
+            apply_dark_chrome(self.topbar)
         self.root.after(120, self._poll)
         self.root.mainloop()
 
@@ -591,6 +757,8 @@ class Dock:
         x = self.W + 6
         y = btn.winfo_rooty() + btn.winfo_height() // 2 - 14
         t.geometry(f"+{x}+{y}")
+        t.update_idletasks()
+        apply_dark_chrome(t)
         self.tip = t
 
     def _hide_tip(self):
@@ -670,6 +838,8 @@ class MainGui:
         self.root.configure(bg=AUBERGINE)
         self.vars = {}
         self._build()
+        self.root.update_idletasks()
+        apply_dark_chrome(self.root)
         self.root.mainloop()
 
     def _build(self):
@@ -718,6 +888,7 @@ class MainGui:
             ("topbar", "Barra superior estilo Ubuntu (Actividades + reloj)", True),
             ("rotate", "Rotar wallpapers automaticamente (cada 30 min)", False),
             ("icons", "Iconos en el escritorio", True),
+            ("sysicons", "Iconos del sistema estilo Ubuntu (Papelera, carpetas, Inicio, tipos de archivo)", True),
             ("startup", "Iniciar la barra lateral con Windows", True),
         ]
         for key, label, default in opts:
@@ -874,7 +1045,7 @@ def main():
                 wp_id = args[i + 1]
         print_lambda = lambda m: print(m, flush=True)
         apply_all({"wallpaper": True, "dark": True, "dock": True, "topbar": True,
-                   "rotate": False, "wallpaper_id": wp_id, "icons": True, "startup": True}, print_lambda)
+                   "rotate": False, "wallpaper_id": wp_id, "icons": True, "sysicons": True, "startup": True}, print_lambda)
         return
     if "--restore" in args:
         restore_windows(lambda m: print(m, flush=True)); return
