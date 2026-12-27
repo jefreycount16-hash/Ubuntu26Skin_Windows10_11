@@ -15,6 +15,14 @@ wallpaper Ubuntu · modo oscuro con acento naranja · iconos estilo Yaru · barr
 
 ![Wallpaper Ubuntu 26](assets/wallpaper.jpg)
 
+## Novedades de la v1.3.0
+
+- **Desinstalación fácil y completa** (antes solo había «Restaurar», que dejaba la carpeta de datos):
+  - Botón **«Desinstalar»** en la ventana principal, con confirmación y opción de borrar también el .exe.
+  - Entrada en **Configuración → Aplicaciones → Ubuntu 26 Skin (Windows 10/11) → Desinstalar**, igual que cualquier programa de Windows.
+  - Acceso directo **«Desinstalar Ubuntu 26»** en el menú Inicio (carpeta Ubuntu 26).
+  - Al desinstalar se restaura tu configuración original, se quitan Dock/iconos/accesos/arranque automático y se borra la carpeta de datos `%LOCALAPPDATA%\Ubuntu26Skin`.
+
 ## Novedades de la v1.2.0
 
 - **Las ventanas se adaptan al tema**: al aplicar, Windows activa el modo oscuro del sistema (Explorer, Inicio, Ajustes y apps oscuras cambian al instante, con aviso a todo el sistema) y las ventanas del propio skin usan marco oscuro DWM. Al restaurar, todo vuelve a tu estado anterior.
@@ -57,7 +65,13 @@ Enlace directo de descarga (siempre la última versión):
 
 ## Restaurar / desinstalar
 
-Abre el programa y pulsa **«Restaurar Windows»**: quita la barra lateral, los iconos, el arranque automático y devuelve tus valores originales de tema/acento/fondo (respaldo creado al aplicar). Si no había respaldo, vuelve al tema claro y al fondo predeterminado.
+Tienes dos niveles:
+
+- **«Restaurar Windows»** (en la ventana principal): quita la barra lateral, los iconos, el arranque automático y devuelve tus valores originales de tema/acento/fondo e iconos del sistema (respaldo creado al aplicar). Si no había respaldo, vuelve al tema claro y al fondo predeterminado. El programa sigue instalado para volver a aplicarlo cuando quieras.
+- **Desinstalar** (quita todo, incluida la carpeta de datos):
+  1. Botón **«Desinstalar»** en la ventana principal — te pregunta si quieres borrar también el archivo `.exe` (se borra al cerrarse el programa).
+  2. **Configuración → Aplicaciones → Ubuntu 26 Skin (Windows 10/11) → Desinstalar** (como cualquier programa; usa `--uninstall`, con `--keep-exe` si no quieres que borre el .exe).
+  3. Menú Inicio → **Ubuntu 26 → Desinstalar Ubuntu 26**.
 
 ## Para desarrolladores: compilar desde el código
 

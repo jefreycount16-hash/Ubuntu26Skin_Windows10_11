@@ -20,7 +20,7 @@ from pathlib import Path
 from tkinter import messagebox
 
 APP = "Ubuntu26Skin"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 VERSION = "26.04"
 # (id, etiqueta visible) — archivos en assets/wallpapers/<id>.jpg, previews en assets/previews/<id>.png
 WALLPAPERS = [
@@ -478,6 +478,9 @@ def apply_system_icons(log):
     sm = start_menu_ubuntu_dir(); sm.mkdir(parents=True, exist_ok=True)
     sc = [(str(sm / f"{label}.lnk"), target, args, f"{ico_dir / (icon + '.ico')},0", desc, str(Path.home()))
           for _id, label, icon, target, args, desc in app_list()]
+    ucmd = self_command(["--uninstall"])
+    sc.append((str(sm / "Desinstalar Ubuntu 26.lnk"), ucmd[0], subprocess.list2cmdline(ucmd[1:]),
+               f"{ico_dir / 'ubuntu.ico'},0", "Desinstalar Ubuntu 26 Skin", str(Path.home())))
     ps_shortcuts(sc, log, "Accesos en menu Inicio (Ubuntu 26)")
     # Barra de tareas (carpeta de anclados de Win10; en Win11 la ignora el sistema, sin danio)
     tb = taskbar_pin_dir()
@@ -582,6 +585,68 @@ def restore_windows(log):
         except Exception: pass
     log("Windows restaurado: valores originales, sin Dock ni iconos Ubuntu")
 
+UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Ubuntu26Skin"
+
+def register_uninstaller(log):
+    """Registra el desinstalador en Configuracion > Aplicaciones (HKCU, sin admin)."""
+    try:
+        ico = install_dir() / "icons" / "ubuntu.ico"
+        if not ico.exists():
+            src = assets_dir() / "icons" / "ubuntu.ico"
+            if src.exists():
+                ico.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, ico)
+        ustr = subprocess.list2cmdline(self_command(["--uninstall"]))
+        reg_set(UNINSTALL_KEY, "DisplayName", "Ubuntu 26 Skin (Windows 10/11)", "sz")
+        reg_set(UNINSTALL_KEY, "DisplayVersion", APP_VERSION, "sz")
+        reg_set(UNINSTALL_KEY, "Publisher", "Ubuntu26Skin", "sz")
+        reg_set(UNINSTALL_KEY, "UninstallString", ustr, "sz")
+        reg_set(UNINSTALL_KEY, "QuietUninstallString", ustr, "sz")
+        reg_set(UNINSTALL_KEY, "DisplayIcon", f"{ico},0", "sz")
+        log("Desinstalador registrado en Configuracion > Aplicaciones")
+    except Exception as e:
+        log(f"AVISO: no se pudo registrar el desinstalador: {e}")
+
+def schedule_self_delete():
+    """Borra el propio .exe cuando este proceso termine (un .exe en ejecucion no se puede borrar)."""
+    if not is_frozen():
+        return False
+    exe = str(Path(sys.executable))
+    q = exe.replace(chr(39), chr(39) + chr(39))
+    script = (
+        f"$f = '{q}'; $w = {os.getpid()}; "
+        f"while (Get-Process -Id $w -ErrorAction SilentlyContinue) {{ Start-Sleep -Milliseconds 200 }}; "
+        f"for ($i = 0; $i -lt 40; $i++) {{ Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue; "
+        f"if (-not (Test-Path -LiteralPath $f)) {{ break }}; Start-Sleep -Milliseconds 500 }}")
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    ps = windir / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    exe_ps = str(ps) if ps.exists() else (shutil.which("powershell") or "powershell")
+    try:
+        # Sin DETACHED_PROCESS: PowerShell no arranca bien con esa flag + CREATE_NO_WINDOW
+        subprocess.Popen([exe_ps, "-NoProfile", "-WindowStyle", "Hidden", "-Command", script],
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                         close_fds=True)
+        return True
+    except Exception:
+        return False
+
+def uninstall_all(log, delete_exe=False):
+    """Desinstalacion completa: restaura Windows, quita accesos/iconos, borra la
+    carpeta de instalacion y la entrada en Aplicaciones. Opcionalmente borra el .exe."""
+    restore_windows(log)
+    try:
+        ctypes.windll.advapi32.RegDeleteTreeW(ctypes.c_void_p(0x80000001), UNINSTALL_KEY)
+        log("Entrada de desinstalacion eliminada de Configuracion > Aplicaciones")
+    except Exception:
+        pass
+    d = install_dir()
+    shutil.rmtree(d, ignore_errors=True)
+    if not d.exists():
+        log(f"Carpeta de instalacion eliminada: {d}")
+    if delete_exe and schedule_self_delete():
+        log("El ejecutable se borrara automaticamente al cerrarse el programa")
+    log("Ubuntu 26 Skin desinstalado por completo. Hasta pronto.")
+
 def apply_all(opts, log):
     try:
         backup_settings()
@@ -601,6 +666,7 @@ def apply_all(opts, log):
         step("iconos", lambda: create_desktop_icons(log))
     if opts.get("sysicons"):
         step("iconos del sistema", lambda: apply_system_icons(log))
+    step("desinstalador", lambda: register_uninstaller(log))
     save_config(opts)
     if opts.get("startup"):
         step("inicio automatico", lambda: set_startup(True, log))
@@ -906,6 +972,9 @@ class MainGui:
         self._applying = False
         tk.Button(btns, text="Abrir / cerrar Dock", command=lambda: self._toggle_dock(), bg="#4A1540", fg=TEXT,
                   activebackground="#6B2A5C", font=("Segoe UI", 11), bd=0, padx=14, pady=9).pack(side="left", padx=10)
+        self._uninstall_btn = tk.Button(btns, text="Desinstalar", command=self._uninstall, bg="#7A1F2B", fg=TEXT,
+                  activebackground="#9C2A3A", font=("Segoe UI", 11, "bold"), bd=0, padx=14, pady=9)
+        self._uninstall_btn.pack(side="right", padx=(10, 0))
         tk.Button(btns, text="Restaurar Windows", command=self._restore, bg="#5A2438", fg=TEXT,
                   activebackground="#7A3049", font=("Segoe UI", 11), bd=0, padx=14, pady=9).pack(side="right")
 
@@ -1015,6 +1084,40 @@ class MainGui:
             except Exception as e:
                 self.log(f"ERROR: {e}")
 
+    def _uninstall(self):
+        if self._applying:
+            return
+        if not messagebox.askyesno(
+                "Desinstalar Ubuntu 26",
+                "Esto deshara el tema Ubuntu por completo:\n"
+                "• Restaura tu configuracion original de Windows\n"
+                "• Quita la barra lateral, iconos, accesos y arranque automatico\n"
+                "• Borra la carpeta de datos del tema\n\n"
+                "¿Continuar?",
+                parent=self.root):
+            return
+        delete_exe = False
+        if is_frozen() and messagebox.askyesno(
+                "Eliminar ejecutable",
+                f"¿Borrar tambien el archivo {Path(sys.executable).name}?\n"
+                "Se eliminara automaticamente cuando el programa se cierre.",
+                parent=self.root):
+            delete_exe = True
+        self._applying = True
+        self._apply_btn.config(state="disabled")
+        self._uninstall_btn.config(state="disabled", text="Desinstalando…")
+
+        def worker():
+            uninstall_all(lambda m: self.root.after(0, lambda msg=m: self.log(msg)), delete_exe=delete_exe)
+            self.root.after(0, self._uninstall_done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _uninstall_done(self):
+        self._applying = False
+        messagebox.showinfo("Ubuntu 26", "Ubuntu 26 Skin ha sido desinstalado.\nEl programa se cerrara ahora.", parent=self.root)
+        self.root.destroy()
+
     def _toggle_dock(self):
         f = dock_pid_file()
         alive = False
@@ -1049,6 +1152,12 @@ def main():
         return
     if "--restore" in args:
         restore_windows(lambda m: print(m, flush=True)); return
+    if "--uninstall" in args:
+        # Lo invoca \"Configuracion > Aplicaciones\" o el acceso de Inicio.
+        # Borra el .exe al terminar salvo que se pase --keep-exe (solo ejecutable compilado).
+        uninstall_all(lambda m: print(m, flush=True),
+                      delete_exe=("--keep-exe" not in args))
+        return
     MainGui()
 
 if __name__ == "__main__":
