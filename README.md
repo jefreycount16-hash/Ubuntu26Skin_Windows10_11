@@ -15,6 +15,16 @@ wallpaper Ubuntu · modo oscuro con acento naranja · iconos estilo Yaru · barr
 
 ![Wallpaper Ubuntu 26](assets/wallpaper.jpg)
 
+## Novedades de la v1.1.0
+
+- **4 wallpapers Ubuntu 26** con selector en la ventana principal: Aubergine (clásico), Resolute (naranja), Nebula (medianoche estrellada) y Sahara (dunas) — y **rotación automática opcional** cada 30 minutos, como los fondos programados de GNOME.
+- **Barra superior estilo Ubuntu/GNOME**: botón «Actividades» (abre el Inicio de Windows), marca Ubuntu 26 y reloj en vivo.
+- **Dock mejorado**: botón «Aplicaciones» (rejilla 3×3, `shell:AppsFolder`), indicadores de apps en ejecución, menú contextual con botón derecho (siempre visible / autohide / cerrar) y cierre suave con retardo al salir el ratón.
+- **Restauración exacta**: antes de aplicar, se respaldan tus valores originales (tema, acento, fondo…) y «Restaurar Windows» los devuelve tal cual.
+- Correcciones: la vista previa ahora muestra el wallpaper real (antes el JPG no cargaba en Tk), la aplicación corre en segundo plano sin congelar la ventana ni mostrar consolas de PowerShell, el tema `.theme` es válido en Windows 10/11, y el cierre del Dock verifica que el proceso sea realmente el Dock.
+
+![Los 4 wallpapers de la v1.1.0](assets/wallpapers_contact.png)
+
 ## Descargar e instalar (fácil)
 
 1. Pulsa el botón **Descargar** de arriba (o ve a la pestaña **Releases** de este repo y descarga `Ubuntu26Skin_Windows10_11.exe`).
@@ -27,16 +37,17 @@ Enlace directo de descarga (siempre la última versión):
 
 ## Qué incluye
 
-- **Wallpaper Ubuntu 26** en 4K (degradado aubergine `#2C001E` → naranja `#E95420`, generado por código).
+- **4 wallpapers Ubuntu 26** en 4K a elegir (Aubergine, Resolute, Nebula y Sahara, generados por código) con **rotación automática opcional** cada 30 minutos.
 - **Tema oscuro + acento naranja Ubuntu** y archivo `Ubuntu26.theme`.
-- **Barra lateral Ubuntu Dock** con autohide: Ubuntu, Navegador, Archivos, Terminal, Software, Editor, Correo, Calculadora, Ajustes y Papelera.
+- **Barra lateral Ubuntu Dock** con autohide: Ubuntu, Navegador, Archivos, Terminal, Software, Editor, Correo, Calculadora, Ajustes, Aplicaciones y Papelera — con indicadores de ejecución y menú contextual.
+- **Barra superior estilo GNOME**: «Actividades», marca Ubuntu 26 y reloj (opcional).
 - **Iconos estilo Yaru** (.ico) en el escritorio para las apps principales.
 - **Compatible con Windows 10 y Windows 11**: en Win11 aplica además ajustes propios (Widgets fuera de la barra de tareas, calculadora vía `ms-calculator:`).
 - Botón **«Restaurar Windows»** para volver al aspecto original cuando quieras.
 
 ## Restaurar / desinstalar
 
-Abre el programa y pulsa **«Restaurar Windows»**: quita la barra lateral, los iconos, el arranque automático, vuelve al tema claro y al fondo predeterminado.
+Abre el programa y pulsa **«Restaurar Windows»**: quita la barra lateral, los iconos, el arranque automático y devuelve tus valores originales de tema/acento/fondo (respaldo creado al aplicar). Si no había respaldo, vuelve al tema claro y al fondo predeterminado.
 
 ## Para desarrolladores: compilar desde el código
 

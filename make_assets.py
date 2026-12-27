@@ -1,5 +1,6 @@
 """Genera wallpaper Ubuntu 26 e iconos (PNG 256 + ICO) sin dependencias externas de imagen."""
 import math
+import random
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageChops
 
@@ -33,66 +34,90 @@ def vgrad(w, h, top, bottom):
         strip.putpixel((0, y), tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3)))
     return strip.resize((w, h), Image.BICUBIC)
 
-# ---------------------------------------------------------------- wallpaper
-def make_wallpaper():
+# ---------------------------------------------------------------- wallpapers
+WALLPAPERS_DIR = OUT / "wallpapers"
+PREVIEWS_DIR = OUT / "previews"
+
+def wave_wallpaper(path, preview_path, top, bottom, bands, glow=(255, 150, 50),
+                   base_y=0.52, lines=False, stars=False, dunes=False, seed=1,
+                   vignette=(10, 0, 8)):
     W, H = 3840, 2160
-    # diagonal base: small gradient stretched
-    small = Image.new("RGB", (64, 64))
-    px = small.load()
+    small = Image.new("RGB", (64, 64)); px = small.load()
     for y in range(64):
         for x in range(64):
             t = (x + y) / 126
-            base = tuple(int(AUBERGINE[i] + ((92, 6, 44)[i] - AUBERGINE[i]) * t) for i in range(3))
-            px[x, y] = base
+            px[x, y] = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
     img = small.resize((W, H), Image.BICUBIC).convert("RGBA")
-
-    # flowing silk waves (layered translucent sine bands, blurred)
-    for band, (alpha, amp, thick, col, phase) in enumerate([
-        (90, 260, 520, (233, 84, 32), 0.0),
-        (70, 320, 640, (168, 32, 66), 1.2),
-        (55, 200, 420, (255, 140, 40), 2.4),
-        (80, 380, 760, (70, 4, 48), 4.0),
-        (45, 150, 300, (255, 190, 90), 5.1),
-    ]):
-        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-        d = ImageDraw.Draw(layer)
+    for alpha, amp, thick, col, phase in bands:
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(layer)
         pts_top, pts_bot = [], []
         for x in range(-200, W + 200, 40):
-            y = H * 0.52 + amp * math.sin(x / 900 + phase) + amp * 0.35 * math.sin(x / 340 + phase * 2)
-            pts_top.append((x, y))
-            pts_bot.append((x, y + thick))
+            y = H * base_y + amp * math.sin(x / 900 + phase) + amp * 0.35 * math.sin(x / 340 + phase * 2)
+            pts_top.append((x, y)); pts_bot.append((x, y + thick))
         d.polygon(pts_top + pts_bot[::-1], fill=col + (alpha,))
-        layer = layer.filter(ImageFilter.GaussianBlur(90))
-        img = Image.alpha_composite(img, layer)
-
-    # radial glow bottom-right (sunset)
-    glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    gd = ImageDraw.Draw(glow)
+        img = Image.alpha_composite(img, layer.filter(ImageFilter.GaussianBlur(90)))
+    if stars:
+        rng = random.Random(seed)
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(layer)
+        for _ in range(900):
+            x, y = rng.randrange(W), rng.randrange(int(H * 0.75))
+            r = rng.choice([1, 1, 2, 2, 3]); a = rng.randrange(60, 220)
+            d.ellipse([x - r, y - r, x + r, y + r], fill=(255, 255, 255, a))
+        img = Image.alpha_composite(img, layer.filter(ImageFilter.GaussianBlur(1)))
+    if dunes:
+        for frac, col, amp, phase in [(0.74, (196, 96, 32), 90, 0.0), (0.84, (150, 58, 22), 110, 1.7), (0.93, (96, 30, 16), 80, 3.4)]:
+            layer = Image.new("RGBA", (W, H), (0, 0, 0, 0)); d = ImageDraw.Draw(layer)
+            pts = [(x, H * frac + amp * math.sin(x / 700 + phase)) for x in range(-100, W + 100, 40)]
+            d.polygon(pts + [(W + 100, H), (-100, H)], fill=col + (235,))
+            img = Image.alpha_composite(img, layer.filter(ImageFilter.GaussianBlur(25)))
+    glow_img = Image.new("RGBA", (W, H), (0, 0, 0, 0)); gd = ImageDraw.Draw(glow_img)
     cx, cy = int(W * 0.82), int(H * 0.78)
     for r, a in [(900, 10), (650, 22), (420, 38), (220, 60)]:
-        gd.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(255, 150, 50, a))
-    glow = glow.filter(ImageFilter.GaussianBlur(120))
-    img = Image.alpha_composite(img, glow)
-
-    # thin bright thread lines along the main wave
-    lines = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ld = ImageDraw.Draw(lines)
-    for off, a, wd in [(0, 130, 6), (26, 70, 3), (-20, 50, 3)]:
-        pts = [(x, H * 0.52 + 260 * math.sin(x / 900) + off) for x in range(0, W, 30)]
-        ld.line(pts, fill=(255, 200, 120, a), width=wd)
-    lines = lines.filter(ImageFilter.GaussianBlur(4))
-    img = Image.alpha_composite(img, lines)
-
-    # vignette
-    vig = Image.new("L", (W, H), 0)
-    vd = ImageDraw.Draw(vig)
+        gd.ellipse([cx - r, cy - r, cx + r, cy + r], fill=glow + (a,))
+    img = Image.alpha_composite(img, glow_img.filter(ImageFilter.GaussianBlur(120)))
+    if lines:
+        layer = Image.new("RGBA", (W, H), (0, 0, 0, 0)); ld = ImageDraw.Draw(layer)
+        for off, a, wd in [(0, 130, 6), (26, 70, 3), (-20, 50, 3)]:
+            pts = [(x, H * base_y + 260 * math.sin(x / 900) + off) for x in range(0, W, 30)]
+            ld.line(pts, fill=(255, 200, 120, a), width=wd)
+        img = Image.alpha_composite(img, layer.filter(ImageFilter.GaussianBlur(4)))
+    vig = Image.new("L", (W, H), 0); vd = ImageDraw.Draw(vig)
     vd.ellipse([-W * 0.25, -H * 0.25, W * 1.25, H * 1.25], fill=255)
     vig = vig.filter(ImageFilter.GaussianBlur(300))
-    dark = Image.new("RGBA", (W, H), (10, 0, 8, 255))
-    img = Image.composite(img, dark, vig).convert("RGB")
-    OUT.mkdir(parents=True, exist_ok=True)
-    img.save(OUT / "wallpaper.jpg", quality=92)
-    print("wallpaper.jpg", img.size)
+    img = Image.composite(img, Image.new("RGBA", (W, H), vignette + (255,)), vig).convert("RGB")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    img.save(path, quality=90)
+    preview_path.parent.mkdir(parents=True, exist_ok=True)
+    img.resize((640, 360), Image.LANCZOS).save(preview_path)
+    print("wallpaper", path.name, img.size)
+
+def make_wallpapers():
+    WALLPAPERS_DIR.mkdir(parents=True, exist_ok=True)
+    PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+    variants = [
+        ("aubergine", AUBERGINE, (92, 6, 44),
+         [(90, 260, 520, (233, 84, 32), 0.0), (70, 320, 640, (168, 32, 66), 1.2),
+          (55, 200, 420, (255, 140, 40), 2.4), (80, 380, 760, (70, 4, 48), 4.0),
+          (45, 150, 300, (255, 190, 90), 5.1)],
+         dict(lines=True)),
+        ("resolute", (74, 10, 40), (214, 74, 18),
+         [(110, 300, 560, (255, 120, 30), 0.6), (85, 240, 480, (255, 164, 60), 2.0),
+          (70, 360, 680, (160, 30, 66), 3.8), (50, 170, 340, (255, 210, 110), 5.2)],
+         dict(lines=True, glow=(255, 170, 60), base_y=0.46)),
+        ("nebula", (10, 8, 34), (52, 18, 78),
+         [(80, 260, 540, (96, 44, 168), 0.9), (60, 330, 660, (44, 84, 190), 2.6),
+          (55, 190, 400, (150, 60, 160), 4.4)],
+         dict(stars=True, glow=(160, 110, 255), vignette=(4, 2, 14))),
+        ("sahara", (128, 54, 22), (240, 126, 46),
+         [(70, 180, 380, (255, 168, 80), 1.1), (55, 140, 300, (255, 205, 120), 3.0)],
+         dict(dunes=True, glow=(255, 190, 90), base_y=0.34, vignette=(40, 10, 4))),
+    ]
+    for wid, top, bottom, bands, kw in variants:
+        wave_wallpaper(WALLPAPERS_DIR / f"{wid}.jpg", PREVIEWS_DIR / f"{wid}.png",
+                       top, bottom, bands, **kw)
+    # legacy default (compatibilidad con versiones anteriores)
+    (OUT / "wallpaper.jpg").write_bytes((WALLPAPERS_DIR / "aubergine.jpg").read_bytes())
+    print("wallpaper.jpg (legacy copy)")
 
 # ---------------------------------------------------------------- icons
 def canvas():
@@ -221,9 +246,17 @@ def icon_trash():
         d.line([(x, 112), (x, 192)], fill=(150, 150, 150, 255), width=8)
     save_icon(img, "trash")
 
+def icon_apps():
+    img = canvas(); d = shadow_bg(img, "roundrect", (70, 36, 58))
+    for r in range(3):
+        for c in range(3):
+            x, y = 72 + c * 56, 72 + r * 56
+            d.ellipse([x - 17, y - 17, x + 17, y + 17], fill=(255, 255, 255, 255))
+    save_icon(img, "apps")
+
 if __name__ == "__main__":
-    make_wallpaper()
+    make_wallpapers()
     for fn in (icon_ubuntu, icon_browser, icon_files, icon_terminal, icon_software,
-               icon_editor, icon_mail, icon_calc, icon_settings, icon_trash):
+               icon_editor, icon_mail, icon_calc, icon_settings, icon_apps, icon_trash):
         fn()
     print("assets OK ->", OUT)

@@ -1,8 +1,9 @@
 """
-Ubuntu 26 Skin para Windows 10 — instalador / lanzador (ejecutable .exe)
-Aplica: wallpaper Ubuntu, modo oscuro + acento naranja Ubuntu, tema .theme,
-iconos en el escritorio y barra lateral estilo Ubuntu Dock (autohide).
-Sin administrador: todo en HKCU / %LOCALAPPDATA%.
+Ubuntu 26 Skin para Windows 10/11 — instalador / lanzador (ejecutable .exe)
+Aplica: wallpaper Ubuntu (selector con 4 variantes + rotación opcional),
+modo oscuro + acento naranja Ubuntu, tema .theme, iconos en el escritorio,
+barra lateral estilo Ubuntu Dock (autohide) y barra superior estilo GNOME.
+Sin administrador: todo en HKCU / %LOCALAPPDATA%. Restaura el estado previo exacto.
 """
 import ctypes
 import json
@@ -11,13 +12,27 @@ import platform
 import shutil
 import subprocess
 import sys
+import threading
+import time
 import tkinter as tk
 from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox
 
 APP = "Ubuntu26Skin"
+APP_VERSION = "1.1.0"
 VERSION = "26.04"
+# (id, etiqueta visible) — archivos en assets/wallpapers/<id>.jpg, previews en assets/previews/<id>.png
+WALLPAPERS = [
+    ("aubergine", "Aubergine 26 (clásico)"),
+    ("resolute", "Resolute (naranja intenso)"),
+    ("nebula", "Nebula (medianoche)"),
+    ("sahara", "Sahara (dunas)"),
+]
+TOPBAR_H = 34
+
+class CURSORPOS(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 AUBERGINE = "#2C001E"
 AUBERGINE2 = "#300A24"
 ORANGE = "#E95420"
@@ -70,10 +85,136 @@ def reg_set(path, name, value, typ="dword"):
         else:
             winreg.SetValueEx(k, name, 0, winreg.REG_SZ, str(value))
 
-def apply_wallpaper(log):
-    src = assets_dir() / "wallpaper.jpg"
+def reg_get(path, name):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+            v, t = winreg.QueryValueEx(k, name)
+            return ("dword" if t == winreg.REG_DWORD else "sz"), v
+    except Exception:
+        return None
+
+def reg_delete(path, name):
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.DeleteValue(k, name)
+    except Exception:
+        pass
+
+def broadcast_settingchange():
+    """Avisa a las apps (Explorer/temas) del cambio de color/tema sin reiniciar sesion."""
+    try:
+        ctypes.windll.user32.SendMessageTimeoutW(
+            ctypes.c_void_p(0xFFFF), 0x001A, 0, "ImmersiveColorSet", 0x0002, 5000, None)
+    except Exception:
+        pass
+
+# Valores del registro que el tema modifica: se respaldan antes de tocarlos
+# para que «Restaurar» devuelva el PC exactamente a como estaba.
+_BACKUP_DEFS = [
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "SystemUsesLightTheme"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AccentColor"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AccentColorMenu"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "ColorPrevalence"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarAcrylicOpacity"),
+    (r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa"),
+    (r"Control Panel\Desktop", "Wallpaper"),
+    (r"Control Panel\Desktop", "WallpaperStyle"),
+    (r"Control Panel\Desktop", "TileWallpaper"),
+]
+
+def backup_path():
+    return install_dir() / "backup.json"
+
+def backup_settings():
+    f = backup_path()
+    if f.exists():
+        return  # no sobrescribir el original en aplicaciones repetidas
+    data = {}
+    for path, name in _BACKUP_DEFS:
+        got = reg_get(path, name)
+        data[f"{path}|{name}"] = list(got) if got else None
+    f.write_text(json.dumps(data), encoding="utf-8")
+
+def restore_settings(log):
+    f = backup_path()
+    if not f.exists():
+        return False
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except Exception:
+        return False
+    for key, got in data.items():
+        path, name = key.split("|", 1)
+        if got is None:
+            reg_delete(path, name)
+        else:
+            reg_set(path, name, got[1], got[0])
+    f.unlink()
+    log("Valores originales de Windows restaurados (respaldo)")
+    return True
+
+def config_path():
+    return install_dir() / "config.json"
+
+def load_config():
+    cfg = {"wallpaper_id": "aubergine", "rotate": False, "rotate_minutes": 30, "topbar": True}
+    try:
+        cfg.update(json.loads(config_path().read_text(encoding="utf-8")))
+    except Exception:
+        pass
+    return cfg
+
+def save_config(opts):
+    cfg = {"wallpaper_id": opts.get("wallpaper_id", "aubergine"),
+           "rotate": bool(opts.get("rotate", False)),
+           "rotate_minutes": int(opts.get("rotate_minutes", 30)),
+           "topbar": bool(opts.get("topbar", True))}
+    try:
+        config_path().write_text(json.dumps(cfg), encoding="utf-8")
+    except Exception:
+        pass
+    return cfg
+
+def process_name(pid):
+    """Nombre del ejecutable de un PID (para no matar un PID reutilizado por otro programa)."""
+    try:
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        buf = ctypes.create_unicode_buffer(1024)
+        size = ctypes.c_ulong(1024)
+        ok = ctypes.windll.kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return Path(buf.value).name if ok else None
+    except Exception:
+        return None
+
+def pid_alive(pid):
+    return process_name(pid) is not None
+
+def wallpaper_src(wallpaper_id="aubergine"):
+    cands = [assets_dir() / "wallpapers" / f"{wallpaper_id}.jpg",
+             assets_dir() / "wallpaper.jpg",
+             assets_dir() / "wallpapers" / "aubergine.jpg"]
+    for c in cands:
+        if c.exists():
+            return c
+    return cands[0]
+
+def wallpaper_label(wallpaper_id):
+    for wid, label in WALLPAPERS:
+        if wid == wallpaper_id:
+            return label
+    return wallpaper_id
+
+def apply_wallpaper(log, wallpaper_id="aubergine"):
+    src = wallpaper_src(wallpaper_id)
     if not src.exists():
-        log("Wallpaper no encontrado en assets/wallpaper.jpg"); return False
+        log(f"Wallpaper no encontrado: {src}"); return False
     dst = install_dir() / "wallpaper.jpg"
     shutil.copy2(src, dst)
     p = r"Control Panel\Desktop"
@@ -84,7 +225,7 @@ def apply_wallpaper(log):
     SPIF_UPDATEINIFILE, SPIF_SENDWININICHANGE = 0x01, 0x02
     ctypes.windll.user32.SystemParametersInfoW(
         SPI_SETDESKWALLPAPER, 0, str(dst), SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE)
-    log(f"Wallpaper aplicado: {dst}")
+    log(f"Wallpaper aplicado: {wallpaper_label(wallpaper_id)} ({dst})")
     return True
 
 def apply_dark_accent(log):
@@ -106,16 +247,24 @@ def apply_dark_accent(log):
     # Archivo .theme de Ubuntu (perfil de usuario, sin admin)
     theme_path = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Themes" / "Ubuntu26.theme"
     theme_path.parent.mkdir(parents=True, exist_ok=True)
-    wp = str(install_dir() / "wallpaper.jpg")
+    wp_path = install_dir() / "wallpaper.jpg"
+    if not wp_path.exists():
+        # Si el usuario no eligio wallpaper, el .theme aun asi necesita uno valido
+        src = wallpaper_src("aubergine")
+        if src.exists():
+            shutil.copy2(src, wp_path)
+    wp = str(wp_path)
     theme_path.write_text(
         "[Theme]\r\n"
         "DisplayName=Ubuntu 26\r\n"
         f"Wallpaper={wp}\r\n"
         "WallpaperStyle=10\r\nTileWallpaper=0\r\n"
-        "ColorScheme=Ubuntu26\r\n"
+        "[VisualStyles]\r\n"
+        "Path=%SystemRoot%\\resources\\Themes\\Aero\\Aero.msstyles\r\n"
+        "ColorStyle=NormalColor\r\nSizeName=NormalSize\r\n"
         "[Control Panel\\Desktop]\r\n"
-        f"Wallpaper={wp}\r\nWallpaperStyle=10\r\nTileWallpaper=0\r\n", encoding="utf-8")
-    ctypes.windll.user32.SystemParametersInfoW(0x001A, 0, None, 0x03)  # SPI_SETDESKWALLPAPER-ish refresh theme observers
+        f"Wallpaper={wp}\r\nWallpaperStyle=10\r\nTileWallpaper=0\r\n", encoding="utf-8-sig")
+    broadcast_settingchange()
     log("Modo oscuro + acento naranja Ubuntu (#E95420) aplicados; tema Ubuntu26.theme creado")
 
 def resolve_apps():
@@ -131,10 +280,10 @@ def resolve_apps():
     terminal = shutil.which("wt.exe") or str(Path(os.environ.get("WINDIR", r"C:\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe")
     windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
     term_args = "" if Path(terminal).name.lower() == "wt.exe" else "-NoExit"
-    return browser, terminal, term_args, str(windir / "explorer.exe"), str(windir / "System32" / "notepad.exe"), str(windir / "System32" / "calc.exe")
+    return browser, terminal, term_args, str(windir / "explorer.exe"), str(windir / "System32" / "notepad.exe")
 
 def app_list():
-    browser, terminal, term_args, explorer, notepad, calc = resolve_apps()
+    browser, terminal, term_args, explorer, notepad = resolve_apps()
     self_cmd = self_command()
     return [
         # id, etiqueta, icono, destino, argumentos, descripcion
@@ -148,6 +297,7 @@ def app_list():
         # ms-calculator: funciona en Win10 y Win11 (en Win11 calc.exe es solo un stub)
         ("calc",     "Calculadora", "calc",     explorer, "ms-calculator:", "Calculadora"),
         ("settings", "Ajustes",     "settings", explorer, "ms-settings:", "Ajustes de Windows"),
+        ("apps",     "Aplicaciones", "apps",    explorer, "shell:AppsFolder", "Todas las aplicaciones"),
         ("trash",    "Papelera",    "trash",    explorer, "shell:RecycleBinFolder", "Papelera de reciclaje"),
     ]
 
@@ -168,8 +318,12 @@ def ps_shortcuts(shortcuts, log, label):
             f"$s.Arguments = {q(args)}; $s.IconLocation = {q(icon)}; "
             f"$s.Description = {q(desc)}; $s.WorkingDirectory = {q(workdir)}; $s.Save()")
     script = "; ".join(lines)
-    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
-                       capture_output=True, text=True)
+    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    ps = windir / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    exe = str(ps) if ps.exists() else (shutil.which("powershell") or "powershell")
+    r = subprocess.run([exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                       capture_output=True, text=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         log(f"AVISO ({label}): {r.stderr.strip()[:300]}")
     else:
@@ -212,8 +366,13 @@ def stop_dock(log=None):
     if f.exists():
         try:
             pid = int(f.read_text().strip())
-            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
-            if log: log(f"Barra lateral (Dock) cerrada [PID {pid}]")
+            name = (process_name(pid) or "").lower()
+            if name.startswith("ubuntu26skin") or name in ("python.exe", "pythonw.exe"):
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                if log: log(f"Barra lateral (Dock) cerrada [PID {pid}]")
+            elif log:
+                log(f"PID {pid} ya no es el Dock ({name or 'sin proceso'}); no se toca")
         except Exception:
             pass
         try: f.unlink()
@@ -240,26 +399,53 @@ def restore_windows(log):
         log("Accesos directos y arranque automático eliminados")
     except Exception as e:
         log(f"AVISO al limpiar accesos: {e}")
-    p = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
-    reg_set(p, "AppsUseLightTheme", 1); reg_set(p, "SystemUsesLightTheme", 1)
-    if is_windows_11():
-        reg_set(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 1)
-    default_wp = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Web" / "Wallpaper" / "Windows" / "img0.jpg"
-    if default_wp.exists():
-        reg_set(r"Control Panel\Desktop", "Wallpaper", str(default_wp), "sz")
-        ctypes.windll.user32.SystemParametersInfoW(20, 0, str(default_wp), 0x03)
+    restored = restore_settings(log)
+    if not restored:
+        # Sin respaldo (restauracion manual): valores predeterminados razonables
+        p = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        reg_set(p, "AppsUseLightTheme", 1); reg_set(p, "SystemUsesLightTheme", 1)
+        if is_windows_11():
+            reg_set(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "TaskbarDa", 1)
+        default_wp = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Web" / "Wallpaper" / "Windows" / "img0.jpg"
+        if default_wp.exists():
+            reg_set(r"Control Panel\Desktop", "Wallpaper", str(default_wp), "sz")
+            ctypes.windll.user32.SystemParametersInfoW(20, 0, str(default_wp), 0x03)
+    else:
+        prev = reg_get(r"Control Panel\Desktop", "Wallpaper")
+        if prev and prev[1]:
+            ctypes.windll.user32.SystemParametersInfoW(20, 0, str(prev[1]), 0x03)
+    broadcast_settingchange()
     theme = Path(os.environ["LOCALAPPDATA"]) / "Microsoft" / "Windows" / "Themes" / "Ubuntu26.theme"
     if theme.exists(): theme.unlink()
-    log("Windows restaurado: tema claro, fondo predeterminado, sin Dock ni iconos Ubuntu")
+    for junk in ("config.json", "last_rotate.txt"):
+        try: (install_dir() / junk).unlink()
+        except Exception: pass
+    log("Windows restaurado: valores originales, sin Dock ni iconos Ubuntu")
 
 def apply_all(opts, log):
-    if opts.get("wallpaper"): apply_wallpaper(log)
-    if opts.get("dark"): apply_dark_accent(log)
-    if opts.get("icons"): create_desktop_icons(log)
+    try:
+        backup_settings()
+    except Exception as e:
+        log(f"AVISO: no se pudo respaldar la configuracion previa: {e}")
+    def step(label, fn):
+        try:
+            return fn()
+        except Exception as e:
+            log(f"ERROR en {label}: {e}")
+            return None
+    if opts.get("wallpaper"):
+        step("wallpaper", lambda: apply_wallpaper(log, opts.get("wallpaper_id", "aubergine")))
+    if opts.get("dark"):
+        step("tema oscuro", lambda: apply_dark_accent(log))
+    if opts.get("icons"):
+        step("iconos", lambda: create_desktop_icons(log))
+    save_config(opts)
+    if opts.get("startup"):
+        step("inicio automatico", lambda: set_startup(True, log))
     if opts.get("dock"):
-        copy_icons(log) if not opts.get("icons") else None
-        launch_dock(log)
-    if opts.get("startup"): set_startup(True, log)
+        if not opts.get("icons"):
+            step("iconos", lambda: copy_icons(log))
+        step("barra lateral", lambda: launch_dock(log))
     log("Tema Ubuntu 26 aplicado correctamente.")
 
 # ---------------------------------------------------------------- Dock
@@ -267,37 +453,75 @@ class Dock:
     W, STRIP = 72, 6
 
     def __init__(self):
+        self.cfg = load_config()
         self.autohide = os.environ.get("UBUNTU_DOCK_AUTOHIDE", "1") == "1"
+        self.topbar_enabled = bool(self.cfg.get("topbar", True))
         self.root = tk.Tk()
         self.root.title("Ubuntu Dock")
         self.root.overrideredirect(True)
         self.root.attributes("-topmost", True)
+        self.screen_w = self.root.winfo_screenwidth()
         self.screen_h = self.root.winfo_screenheight()
+        self.top_offset = TOPBAR_H if self.topbar_enabled else 0
         self.expanded = not self.autohide
         self.tip = None
+        self.running = set()
+        self.indicators = {}
+        self._leave_since = None
+        self._last_clock = ""
+        self._last_rotate_check = 0.0
         self._build()
+        if self.topbar_enabled:
+            self._build_topbar()
         self._place()
         self.root.after(120, self._poll)
         self.root.mainloop()
 
     def _icon(self, name, size):
         p = assets_dir() / "icons" / f"{name}.png"
-        img = tk.PhotoImage(file=str(p)) if p.exists() else None
-        if img:
-            z = max(1, round(256 / size))
-            img = img.subsample(z, z) if 256 % size == 0 or size in (32, 48, 64) else img.zoom(1, 1)
-            if size not in (32, 48, 64) and img.width() != size:
-                img = img.subsample(max(1, img.width() // size), max(1, img.width() // size))
-        return img
+        if not p.exists():
+            return None
+        img = tk.PhotoImage(file=str(p))
+        factor = max(1, -(-256 // size))  # ceil(256/size)
+        return img.subsample(factor, factor) if factor > 1 else img
+
+    def _build_topbar(self):
+        bar = tk.Toplevel(self.root)
+        bar.overrideredirect(True)
+        bar.attributes("-topmost", True)
+        bar.geometry(f"{self.screen_w}x{TOPBAR_H}+0+0")
+        bar.configure(bg=AUBERGINE2)
+        try:
+            bar.attributes("-alpha", 0.97)
+        except Exception:
+            pass
+        tk.Button(bar, text="  ☰  Actividades  ", bg=AUBERGINE2, fg=TEXT, activebackground="#4A1540",
+                  activeforeground="white", bd=0, highlightthickness=0, cursor="hand2",
+                  font=("Segoe UI", 10), command=self._open_start).pack(side="left", fill="y", padx=(2, 0))
+        tk.Label(bar, text="Ubuntu 26", bg=AUBERGINE2, fg=ORANGE_HI,
+                 font=("Segoe UI", 10, "bold"), padx=10).pack(side="left", fill="y")
+        self.clock_lbl = tk.Label(bar, text="", bg=AUBERGINE2, fg=TEXT,
+                                  font=("Segoe UI", 10), padx=12)
+        self.clock_lbl.pack(side="right", fill="y")
+        tk.Label(bar, text="●", bg=AUBERGINE2, fg=ORANGE, padx=4).pack(side="right", fill="y")
+        self.topbar = bar
+
+    def _open_start(self):
+        try:
+            VK_LWIN, KEYUP = 0x5B, 0x0002
+            ctypes.windll.user32.keybd_event(VK_LWIN, 0, 0, 0)
+            ctypes.windll.user32.keybd_event(VK_LWIN, 0, KEYUP, 0)
+        except Exception:
+            pass
 
     def _build(self):
         self.frame = tk.Frame(self.root, bg=AUBERGINE2, width=self.W, height=self.screen_h)
         self.frame.pack(fill="both", expand=True)
         self.frame.pack_propagate(False)
-        self.frame.bind("<Button-3>", lambda e: self._menu())
+        self.frame.bind("<Button-3>", self._menu)
         apps = app_list()
-        order = [a for a in apps if a[0] not in ("settings", "trash")]
-        bottom = [a for a in apps if a[0] in ("settings", "trash")]
+        order = [a for a in apps if a[0] not in ("settings", "trash", "apps")]
+        bottom = [a for a in apps if a[0] in ("settings", "apps", "trash")]
         self.photos = []
         def add(app, big=False):
             _id, label, icon, target, args, _desc = app
@@ -306,11 +530,12 @@ class Dock:
                             command=lambda t=target, a=args, i=_id: self._launch(i, t, a))
             img = self._icon(icon, 48)
             if img: btn.config(image=img); self.photos.append(img)
-            btn.pack(pady=(10 if big else 5, 2), padx=8)
+            btn.pack(pady=(10 if big else 5, 1), padx=8)
             btn.bind("<Enter>", lambda e, lbl=label, b=btn: self._show_tip(lbl, b))
             btn.bind("<Leave>", lambda e: self._hide_tip())
-            bar = tk.Frame(self.frame, bg=AUBERGINE2, height=3)
-            bar.pack_forget(); bar.pack(fill="x", padx=18, pady=(0, 0))
+            ind = tk.Label(self.frame, text="●", fg=AUBERGINE2, bg=AUBERGINE2, font=("Segoe UI", 7))
+            ind.pack(pady=(0, 2))
+            self.indicators[_id] = ind
             return btn
         for i, app in enumerate(order):
             add(app, big=(i == 0))
@@ -319,7 +544,15 @@ class Dock:
             add(app)
         self.frame.pack(side="left", fill="y")
 
+    def _mark_running(self, _id):
+        self.running.add(_id)
+        ind = self.indicators.get(_id)
+        if ind:
+            try: ind.config(fg=ORANGE)
+            except Exception: pass
+
     def _launch(self, _id, target, args):
+        self._mark_running(_id)
         if _id == "ubuntu":
             subprocess.Popen(self_command())
             return
@@ -331,12 +564,26 @@ class Dock:
         except Exception:
             subprocess.Popen([os.environ.get("WINDIR", r"C:\Windows") + r"\explorer.exe", target])
 
-    def _menu(self):
-        import tkinter.messagebox as mb
-        if mb.askyesno("Ubuntu Dock", "¿Ocultar la barra lateral?", parent=self.root):
-            self.autohide = True; self.expanded = False; self._place()
+    def _menu(self, event):
+        m = tk.Menu(self.root, tearoff=0, bg="#1A0A14", fg=TEXT, activebackground=ORANGE, activeforeground="white",
+                    bd=0, font=("Segoe UI", 10))
+        m.add_command(label="Siempre visible", command=lambda: self._set_autohide(False))
+        m.add_command(label="Autohide (mostrar al tocar el borde)", command=lambda: self._set_autohide(True))
+        m.add_separator()
+        m.add_command(label="Abrir ajustes de Ubuntu 26", command=lambda: subprocess.Popen(self_command()))
+        m.add_separator()
+        m.add_command(label="Cerrar barra lateral", command=self.root.destroy)
+        m.post(event.x_root, event.y_root)
+
+    def _set_autohide(self, value):
+        self.autohide = value
+        self.expanded = not value
+        self._leave_since = None
+        self._place()
 
     def _show_tip(self, text, btn):
+        if not self.expanded:
+            return
         self._hide_tip()
         t = tk.Toplevel(self.root); t.overrideredirect(True); t.attributes("-topmost", True)
         tk.Label(t, text="  " + text + "  ", bg="#1A0A14", fg=TEXT,
@@ -354,24 +601,61 @@ class Dock:
 
     def _place(self):
         w = self.W if self.expanded else self.STRIP
-        self.root.geometry(f"{w}x{self.screen_h}+0+0")
+        h = self.screen_h - self.top_offset
+        self.root.geometry(f"{w}x{h}+0+{self.top_offset}")
         self.root.attributes("-alpha", 0.97 if self.expanded else 0.85)
         # strip indicator colour when collapsed
         self.root.configure(bg=ORANGE if not self.expanded else AUBERGINE2)
 
     def _cursor_x(self):
-        pt = ctypes.wintypes.POINT() if hasattr(ctypes, "wintypes") else None
-        class P(ctypes.Structure): _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-        p = P(); ctypes.windll.user32.GetCursorPos(ctypes.byref(p)); return p.x
+        p = CURSORPOS()
+        ctypes.windll.user32.GetCursorPos(ctypes.byref(p))
+        return p.x
+
+    def _maybe_rotate(self):
+        if not self.cfg.get("rotate"):
+            return
+        try:
+            now = time.time()
+            last_f = install_dir() / "last_rotate.txt"
+            last = float(last_f.read_text().strip()) if last_f.exists() else 0.0
+            interval = int(self.cfg.get("rotate_minutes", 30)) * 60
+            if now - last < interval:
+                return
+            ids = [w for w, _ in WALLPAPERS]
+            cur = self.cfg.get("wallpaper_id", "aubergine")
+            nxt = ids[(ids.index(cur) + 1) % len(ids)] if cur in ids else ids[0]
+            if apply_wallpaper(lambda m: None, nxt):
+                self.cfg["wallpaper_id"] = nxt
+                save_config({**self.cfg, "wallpaper_id": self.cfg.get("wallpaper_id", "aubergine"),
+                             "rotate": True, "topbar": self.topbar_enabled})
+                last_f.write_text(str(now))
+        except Exception:
+            pass
 
     def _poll(self):
         try:
-            x = self._cursor_x()
+            if self.topbar_enabled and hasattr(self, "clock_lbl"):
+                txt = datetime.now().strftime("%H:%M   %d/%m/%Y")
+                if txt != self._last_clock:
+                    self._last_clock = txt
+                    self.clock_lbl.config(text=txt)
+            now = time.time()
+            if now - self._last_rotate_check > 60:
+                self._last_rotate_check = now
+                self._maybe_rotate()
             if self.autohide:
+                x = self._cursor_x()
                 if not self.expanded and x <= 8:
-                    self.expanded = True; self._place()
+                    self.expanded = True; self._leave_since = None; self._place()
                 elif self.expanded and x > self.W + 6:
-                    self.expanded = False; self._hide_tip(); self._place()
+                    if self._leave_since is None:
+                        self._leave_since = now
+                    elif now - self._leave_since > 0.8:
+                        self.expanded = False; self._leave_since = None
+                        self._hide_tip(); self._place()
+                else:
+                    self._leave_since = None
         except Exception:
             pass
         self.root.after(150, self._poll)
@@ -380,7 +664,7 @@ class Dock:
 class MainGui:
     def __init__(self):
         self.root = tk.Tk()
-        self.root.title(f"Ubuntu {VERSION} — Skin para Windows 10")
+        self.root.title(f"Ubuntu {VERSION} — Skin para Windows 10/11 · v{APP_VERSION}")
         self.root.geometry("860x580")
         self.root.minsize(760, 520)
         self.root.configure(bg=AUBERGINE)
@@ -410,18 +694,29 @@ class MainGui:
         prev.pack(fill="both", expand=True)
         self.preview = tk.Canvas(prev, bg="#1A0A14", highlightthickness=0)
         self.preview.pack(fill="both", expand=True, padx=10, pady=10)
-        self.preview.bind("<Configure>", self._draw_preview)
+        self.preview.bind("<Configure>", self._on_configure)
+        self._after_id = None
         self._wp_img = None
-        try:
-            self._wp_img = tk.PhotoImage(file=str(assets_dir() / "wallpaper.jpg"))
-        except Exception:
-            self._wp_img = None
+        self._load_preview("aubergine")
+
+        # Selector de wallpaper (los JPG no cargan en Tk: se usan previews PNG)
+        sel = tk.Frame(body, bg=AUBERGINE); sel.pack(fill="x", pady=(6, 2))
+        tk.Label(sel, text="Wallpaper:", bg=AUBERGINE, fg=TEXT, font=("Segoe UI", 11, "bold")).pack(side="left")
+        self.wp_var = tk.StringVar(value=WALLPAPERS[0][1])
+        om = tk.OptionMenu(sel, self.wp_var, *[lbl for _, lbl in WALLPAPERS],
+                           command=lambda _v: self._on_wallpaper_pick())
+        om.config(bg=AUBERGINE2, fg=TEXT, activebackground="#4A1540", highlightthickness=0,
+                  bd=0, font=("Segoe UI", 11), indicatoron=1)
+        om["menu"].config(bg="#1A0A14", fg=TEXT, activebackground=ORANGE, activeforeground="white", bd=0)
+        om.pack(side="left", fill="x", expand=True, padx=8)
 
         # Opciones
         opts = [
-            ("wallpaper", "Wallpaper de Ubuntu", True),
+            ("wallpaper", "Aplicar wallpaper de Ubuntu", True),
             ("dark", "Modo oscuro + acento naranja Ubuntu", True),
-            ("dock", "Barra lateral Ubuntu Dock (autohide)", True),
+            ("dock", "Barra lateral Ubuntu Dock (autohide, boton derecho = opciones)", True),
+            ("topbar", "Barra superior estilo Ubuntu (Actividades + reloj)", True),
+            ("rotate", "Rotar wallpapers automaticamente (cada 30 min)", False),
             ("icons", "Iconos en el escritorio", True),
             ("startup", "Iniciar la barra lateral con Windows", True),
         ]
@@ -434,8 +729,10 @@ class MainGui:
 
         # Botones
         btns = tk.Frame(body, bg=AUBERGINE); btns.pack(fill="x", pady=(10, 4))
-        tk.Button(btns, text="Aplicar tema Ubuntu", command=self._apply, bg=ORANGE, fg="white",
-                  activebackground=ORANGE_HI, font=("Segoe UI", 12, "bold"), bd=0, padx=18, pady=9).pack(side="left")
+        self._apply_btn = tk.Button(btns, text="Aplicar tema Ubuntu", command=self._apply, bg=ORANGE, fg="white",
+                  activebackground=ORANGE_HI, font=("Segoe UI", 12, "bold"), bd=0, padx=18, pady=9)
+        self._apply_btn.pack(side="left")
+        self._applying = False
         tk.Button(btns, text="Abrir / cerrar Dock", command=lambda: self._toggle_dock(), bg="#4A1540", fg=TEXT,
                   activebackground="#6B2A5C", font=("Segoe UI", 11), bd=0, padx=14, pady=9).pack(side="left", padx=10)
         tk.Button(btns, text="Restaurar Windows", command=self._restore, bg="#5A2438", fg=TEXT,
@@ -450,24 +747,56 @@ class MainGui:
         self.log(f"Sistema detectado: {os_label()} (compatible con Windows 10 y Windows 11)")
         self.log("Listo. Pulsa «Aplicar tema Ubuntu». No requiere administrador.")
 
-    def _draw_preview(self, event=None):
+    def _selected_wallpaper_id(self):
+        for wid, lbl in WALLPAPERS:
+            if lbl == self.wp_var.get():
+                return wid
+        return "aubergine"
+
+    def _load_preview(self, wallpaper_id):
+        self._wp_img = None
+        for cand in (assets_dir() / "previews" / f"{wallpaper_id}.png",
+                     assets_dir() / "previews" / "aubergine.png"):
+            if cand.exists():
+                try:
+                    self._wp_img = tk.PhotoImage(file=str(cand))
+                    break
+                except Exception:
+                    pass
+
+    def _on_wallpaper_pick(self):
+        self._load_preview(self._selected_wallpaper_id())
+        self._draw_preview()
+
+    def _on_configure(self, _event=None):
+        if self._after_id:
+            try: self.root.after_cancel(self._after_id)
+            except Exception: pass
+        self._after_id = self.root.after(120, self._draw_preview)
+
+    def _draw_preview(self):
+        self._after_id = None
         c = self.preview; w, h = max(c.winfo_width(), 200), max(c.winfo_height(), 120)
         c.delete("all")
         x0, y0 = 30, 16; x1, y1 = w - 30, h - 34
         c.create_rectangle(x0, y0, x1, y1, fill="#15060F", outline="#6B2A5C", width=2)
         if self._wp_img:
             img = self._wp_img
-            factor = max(1, img.width() // max(x1 - x0, 1) + 1)
+            aw, ah = max(x1 - x0 - 26, 1), max(y1 - y0, 1)
+            import math as _m
+            factor = max(1, _m.ceil(img.width() / aw), _m.ceil(img.height() / ah))
             thumb = img.subsample(factor, factor) if factor > 1 else img
-            c.create_image(x0, y0, anchor="nw", image=thumb)
+            c.create_image(x0 + 26, y0, anchor="nw", image=thumb)
             self._thumb = thumb
-        # dock a la izquierda de la preview
+        # animated top bar + dock (resumen de la UI Ubuntu)
+        c.create_rectangle(x0, y0, x1, y0 + 12, fill=AUBERGINE2, outline="")
+        c.create_text(x0 + 40, y0 + 6, text="Actividades", fill=MUTED, font=("Segoe UI", 7))
         c.create_rectangle(x0, y0, x0 + 26, y1, fill=AUBERGINE2, outline="")
         for i, col in enumerate([ORANGE, "#F28C28", "#FFC53D", "#2EA3D8", "#8A8D93"]):
             cy = y0 + 18 + i * 34
             c.create_oval(x0 + 6, cy, x0 + 20, cy + 14, fill=col, outline="")
         c.create_rectangle(x0, y1 - 14, x1, y1, fill="#1E0A16", outline="")
-        c.create_text((x0 + x1) // 2, y1 - 7, text="Windows 10  ·  Ubuntu 26", fill=MUTED, font=("Segoe UI", 8))
+        c.create_text((x0 + x1) // 2, y1 - 7, text=f"{os_label()}  ·  Ubuntu 26", fill=MUTED, font=("Segoe UI", 8))
         c.create_text((x0 + x1) // 2, (y0 + y1) // 2, text="Ubuntu 26", fill="white",
                       font=("Segoe UI", 20, "bold"))
 
@@ -480,16 +809,35 @@ class MainGui:
             print(line, end="")
 
     def _apply(self):
+        if self._applying:
+            return
         opts = {k: v.get() for k, v in self.vars.items()}
-        try:
-            apply_all(opts, self.log)
+        opts["wallpaper_id"] = self._selected_wallpaper_id()
+        opts["rotate_minutes"] = 30
+        self._applying = True
+        self._apply_btn.config(state="disabled", text="Aplicando…")
+
+        def worker():
+            ok, err = True, None
+            try:
+                apply_all(opts, lambda m: self.root.after(0, lambda msg=m: self.log(msg)))
+            except Exception as e:
+                ok, err = False, e
+            self.root.after(0, lambda: self._apply_done(ok, err))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_done(self, ok, err):
+        self._applying = False
+        self._apply_btn.config(state="normal", text="Aplicar tema Ubuntu")
+        if ok:
             messagebox.showinfo("Ubuntu 26", "Tema Ubuntu aplicado.\nLa barra lateral aparece al pasar el ratón por el borde izquierdo.", parent=self.root)
-        except Exception as e:
-            self.log(f"ERROR: {e}")
-            messagebox.showerror("Ubuntu 26", f"Error al aplicar el tema:\n{e}", parent=self.root)
+        else:
+            self.log(f"ERROR: {err}")
+            messagebox.showerror("Ubuntu 26", f"Error al aplicar el tema:\n{err}", parent=self.root)
 
     def _restore(self):
-        if messagebox.askyesno("Ubuntu 26", "¿Restaurar el aspecto predeterminado de Windows 10?", parent=self.root):
+        if messagebox.askyesno("Ubuntu 26", "¿Restaurar el aspecto que tenias antes de aplicar Ubuntu 26?", parent=self.root):
             try:
                 restore_windows(self.log)
                 messagebox.showinfo("Ubuntu 26", "Windows restaurado.", parent=self.root)
@@ -498,18 +846,35 @@ class MainGui:
 
     def _toggle_dock(self):
         f = dock_pid_file()
+        alive = False
         if f.exists():
+            try:
+                alive = pid_alive(int(f.read_text().strip()))
+            except Exception:
+                alive = False
+        if alive:
             stop_dock(self.log)
         else:
+            if f.exists():
+                try: f.unlink()
+                except Exception: pass
             copy_icons(self.log); launch_dock(self.log)
 
 def main():
     args = sys.argv[1:]
+    if "--version" in args:
+        print(f"Ubuntu26Skin_Windows10_11 {APP_VERSION} (Ubuntu {VERSION})"); return
     if "--dock" in args:
         Dock(); return
     if "--apply" in args:
+        wp_id = "aubergine"
+        if "--wallpaper" in args:
+            i = args.index("--wallpaper")
+            if i + 1 < len(args):
+                wp_id = args[i + 1]
         print_lambda = lambda m: print(m, flush=True)
-        apply_all({"wallpaper": True, "dark": True, "dock": True, "icons": True, "startup": True}, print_lambda)
+        apply_all({"wallpaper": True, "dark": True, "dock": True, "topbar": True,
+                   "rotate": False, "wallpaper_id": wp_id, "icons": True, "startup": True}, print_lambda)
         return
     if "--restore" in args:
         restore_windows(lambda m: print(m, flush=True)); return
